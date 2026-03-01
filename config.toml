@@ -4,6 +4,7 @@ inbox = "inbox"
 processed = "processed"
 review = "review"
 error = "error"
+rejected = "rejected"
 
 [ocr]
 language = "deu"

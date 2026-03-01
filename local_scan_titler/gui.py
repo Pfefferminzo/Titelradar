@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import hashlib
+import math
 import queue
 import subprocess
 import tkinter as tk
@@ -31,7 +33,12 @@ class AppGUI:
 
         self.status_var = tk.StringVar(value="Bereit")
         self.preview_title_var = tk.StringVar(value="Keine Auswahl")
+        self.preview_page_var = tk.StringVar(value="Seite -/-")
         self.preview_photo: tk.PhotoImage | None = None
+
+        self._preview_row: object | None = None
+        self._preview_current_page = 1
+        self._preview_total_pages = 1
 
         self._build_layout()
         self.refresh_all()
@@ -51,12 +58,14 @@ class AppGUI:
         self.review_frame = ttk.Frame(self.notebook)
         self.processed_frame = ttk.Frame(self.notebook)
         self.error_frame = ttk.Frame(self.notebook)
+        self.rejected_frame = ttk.Frame(self.notebook)
         self.correspondents_frame = ttk.Frame(self.notebook)
 
         self.notebook.add(self.inbox_frame, text="Inbox")
         self.notebook.add(self.review_frame, text="Review")
         self.notebook.add(self.processed_frame, text="Processed")
         self.notebook.add(self.error_frame, text="Error")
+        self.notebook.add(self.rejected_frame, text="Rejected")
         self.notebook.add(self.correspondents_frame, text="Korrespondenten")
 
         self.inbox_tree = self._build_tree(self.inbox_frame, ("name", "size", "mtime"))
@@ -64,9 +73,15 @@ class AppGUI:
             self.processed_frame,
             ("job_id", "source", "final_title", "final_path", "updated_at"),
         )
+        self.processed_tree.configure(selectmode="extended")
+        self._build_processed_actions(self.processed_frame)
         self.error_tree = self._build_tree(
             self.error_frame,
             ("job_id", "source", "error", "updated_at"),
+        )
+        self.rejected_tree = self._build_tree(
+            self.rejected_frame,
+            ("job_id", "source", "reason", "updated_at"),
         )
         self.correspondents_tree = self._build_tree(
             self.correspondents_frame,
@@ -98,10 +113,18 @@ class AppGUI:
     def _build_review_preview(self, parent: ttk.Frame) -> None:
         header = ttk.Frame(parent)
         header.pack(fill=tk.X, padx=8, pady=(8, 4))
-        ttk.Label(header, text="Mini-Vorschau", font=("TkDefaultFont", 11, "bold")).pack(
-            side=tk.LEFT
-        )
-        ttk.Label(header, textvariable=self.preview_title_var).pack(side=tk.RIGHT)
+
+        ttk.Label(header, text="Mini-Vorschau", font=("TkDefaultFont", 11, "bold")).pack(side=tk.LEFT)
+
+        nav = ttk.Frame(header)
+        nav.pack(side=tk.RIGHT)
+        ttk.Button(nav, text="<", width=3, command=lambda: self._change_preview_page(-1)).pack(side=tk.LEFT, padx=2)
+        ttk.Label(nav, textvariable=self.preview_page_var).pack(side=tk.LEFT, padx=4)
+        ttk.Button(nav, text=">", width=3, command=lambda: self._change_preview_page(1)).pack(side=tk.LEFT, padx=2)
+
+        title_row = ttk.Frame(parent)
+        title_row.pack(fill=tk.X, padx=8, pady=(0, 4))
+        ttk.Label(title_row, textvariable=self.preview_title_var).pack(side=tk.LEFT)
 
         self.preview_image_label = ttk.Label(parent, anchor=tk.CENTER)
         self.preview_image_label.pack(fill=tk.BOTH, expand=False, padx=8, pady=(0, 8))
@@ -132,6 +155,16 @@ class AppGUI:
         ttk.Button(actions, text="Retry OCR", command=self._retry_ocr_selected).pack(side=tk.LEFT, padx=4)
         ttk.Button(actions, text="Retry LLM", command=self._retry_llm_selected).pack(side=tk.LEFT, padx=4)
 
+    def _build_processed_actions(self, parent: ttk.Frame) -> None:
+        actions = ttk.Frame(parent)
+        actions.pack(fill=tk.X, padx=4, pady=4)
+
+        ttk.Button(
+            actions,
+            text="Löschen",
+            command=self._delete_processed_selected,
+        ).pack(side=tk.LEFT, padx=4)
+
     def _build_correspondent_actions(self, parent: ttk.Frame) -> None:
         actions = ttk.Frame(parent)
         actions.pack(fill=tk.X, padx=4, pady=4)
@@ -151,6 +184,7 @@ class AppGUI:
         self._refresh_review()
         self._refresh_processed()
         self._refresh_error()
+        self._refresh_rejected()
         self._refresh_correspondents()
 
     def _refresh_inbox(self) -> None:
@@ -203,6 +237,16 @@ class AppGUI:
                 values=(r["job_id"], r["source_name"], r["error"] or "", r["updated_at"]),
             )
 
+    def _refresh_rejected(self) -> None:
+        self._clear_tree(self.rejected_tree)
+        rows = self.store.list_by_status("rejected")
+        for r in rows:
+            self.rejected_tree.insert(
+                "",
+                tk.END,
+                values=(r["job_id"], r["source_name"], r["error"] or "", r["updated_at"]),
+            )
+
     def _refresh_correspondents(self) -> None:
         self._clear_tree(self.correspondents_tree)
         rows = self.store.list_correspondents()
@@ -238,6 +282,21 @@ class AppGUI:
         if not values:
             return None
         return int(values[0])
+
+    def _selected_processed_job_ids(self) -> list[str]:
+        selected = self.processed_tree.selection()
+        if not selected:
+            messagebox.showwarning(
+                "Processed",
+                "Bitte zuerst mindestens ein verarbeitetes Dokument auswählen.",
+            )
+            return []
+        out: list[str] = []
+        for item in selected:
+            values = self.processed_tree.item(item, "values")
+            if values:
+                out.append(str(values[0]))
+        return out
 
     def _approve_selected(self) -> None:
         job_id = self._selected_review_job_id()
@@ -420,6 +479,35 @@ class AppGUI:
         self.status_var.set("Korrespondent gelöscht")
         self.refresh_all()
 
+    def _delete_processed_selected(self) -> None:
+        job_ids = self._selected_processed_job_ids()
+        if not job_ids:
+            return
+
+        if not messagebox.askyesno(
+            "Dokument löschen",
+            (
+                f"{len(job_ids)} fertige(s) Dokument(e) wirklich löschen?\n"
+                "Diese Aktion entfernt die Dateien vom Datenträger."
+            ),
+        ):
+            return
+
+        ok_count = 0
+        failed: list[str] = []
+        for job_id in job_ids:
+            ok, msg = self.pipeline.delete_processed(job_id)
+            self._append_event(f"{job_id}: {msg}")
+            if ok:
+                ok_count += 1
+            else:
+                failed.append(f"{job_id}: {msg}")
+
+        if failed:
+            messagebox.showerror("Löschen", "\n".join(failed[:8]))
+        self.status_var.set(f"Gelöscht: {ok_count}, Fehler: {len(failed)}")
+        self.refresh_all()
+
     def _on_review_selection_change(self, _event: object | None = None) -> None:
         job_id = self._selected_review_job_id(warn=False)
         if not job_id:
@@ -429,12 +517,35 @@ class AppGUI:
         if row is None:
             self._clear_preview()
             return
-        self._update_preview(row)
 
-    def _update_preview(self, row: object) -> None:
+        self._preview_row = row
+        src = Path(str(row["source_path"]))
+        self._preview_total_pages = self._detect_total_pages(src, str(row["ocr_text"] or ""))
+        self._preview_current_page = 1
+        self._render_preview_current_page()
+
+    def _change_preview_page(self, delta: int) -> None:
+        if self._preview_row is None:
+            return
+        nxt = self._preview_current_page + delta
+        nxt = max(1, min(self._preview_total_pages, nxt))
+        if nxt == self._preview_current_page:
+            return
+        self._preview_current_page = nxt
+        self._render_preview_current_page()
+
+    def _render_preview_current_page(self) -> None:
+        if self._preview_row is None:
+            self._clear_preview()
+            return
+
+        row = self._preview_row
         src = Path(str(row["source_path"]))
         self.preview_title_var.set(src.name)
+        self.preview_page_var.set(f"Seite {self._preview_current_page}/{self._preview_total_pages}")
 
+        ocr_text = str(row["ocr_text"] or "")
+        page_excerpt = self._extract_ocr_page_excerpt(ocr_text, self._preview_current_page)
         details = [
             f"Pfad: {src}",
             f"Status: {row['status']}",
@@ -442,20 +553,56 @@ class AppGUI:
             f"Vorschlag: {row['suggested_title'] or ''}",
             f"Reason: {row['reasons'] or ''}",
             "",
-            "OCR-Auszug:",
-            (str(row["ocr_text"] or "")[:1800] or "(kein OCR-Text gespeichert)"),
+            f"OCR-Auszug Seite {self._preview_current_page}:",
+            page_excerpt or "(kein OCR-Text gespeichert)",
         ]
         self._set_preview_text("\n".join(details))
 
-        photo = self._load_preview_image(src)
+        photo = self._load_preview_image(src, self._preview_current_page)
+        photo = self._fit_preview_photo(photo)
         self.preview_photo = photo
         if photo is not None:
             self.preview_image_label.configure(image=photo, text="")
         else:
             self.preview_image_label.configure(image="", text="Keine Bildvorschau verfügbar")
 
+    def _detect_total_pages(self, src: Path, ocr_text: str) -> int:
+        text_pages = max(1, ocr_text.count("\f") + 1) if ocr_text else 1
+        if src.suffix.lower() != ".pdf":
+            return text_pages
+        gs_pages = self._get_pdf_page_count(src)
+        return max(text_pages, gs_pages)
+
+    def _get_pdf_page_count(self, src: Path) -> int:
+        cmd = [
+            "gs",
+            "-q",
+            "-dNOSAFER",
+            "-dNODISPLAY",
+            "-c",
+            f"({src}) (r) file runpdfbegin pdfpagecount = quit",
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            return 1
+        try:
+            return max(1, int((proc.stdout or "").strip().splitlines()[-1]))
+        except Exception:
+            return 1
+
+    def _extract_ocr_page_excerpt(self, ocr_text: str, page: int) -> str:
+        if not ocr_text:
+            return ""
+        parts = ocr_text.split("\f")
+        idx = max(0, min(len(parts) - 1, page - 1))
+        return parts[idx][:2000]
+
     def _clear_preview(self) -> None:
+        self._preview_row = None
+        self._preview_current_page = 1
+        self._preview_total_pages = 1
         self.preview_title_var.set("Keine Auswahl")
+        self.preview_page_var.set("Seite -/-")
         self.preview_photo = None
         self.preview_image_label.configure(image="", text="")
         self._set_preview_text("")
@@ -466,7 +613,7 @@ class AppGUI:
         self.preview_text.insert("1.0", txt)
         self.preview_text.configure(state=tk.DISABLED)
 
-    def _load_preview_image(self, path: Path) -> tk.PhotoImage | None:
+    def _load_preview_image(self, path: Path, page: int) -> tk.PhotoImage | None:
         if not path.exists() or not path.is_file():
             return None
 
@@ -479,7 +626,32 @@ class AppGUI:
         thumb_dir = Path("/tmp/titelradar_preview")
         thumb_dir.mkdir(parents=True, exist_ok=True)
 
-        cmd = ["qlmanage", "-t", "-s", "700", "-o", str(thumb_dir), str(path)]
+        if path.suffix.lower() == ".pdf":
+            key = hashlib.sha1(f"{path}:{path.stat().st_mtime_ns}:{page}".encode("utf-8")).hexdigest()
+            out = thumb_dir / f"pdf_{key}.png"
+            if not out.exists():
+                cmd = [
+                    "gs",
+                    "-q",
+                    "-dNOPAUSE",
+                    "-dBATCH",
+                    "-dSAFER",
+                    "-sDEVICE=png16m",
+                    "-r96",
+                    f"-dFirstPage={page}",
+                    f"-dLastPage={page}",
+                    f"-sOutputFile={out}",
+                    str(path),
+                ]
+                proc = subprocess.run(cmd, capture_output=True, text=True)
+                if proc.returncode != 0 or not out.exists():
+                    return None
+            try:
+                return tk.PhotoImage(file=str(out))
+            except tk.TclError:
+                return None
+
+        cmd = ["qlmanage", "-t", "-s", "500", "-o", str(thumb_dir), str(path)]
         proc = subprocess.run(cmd, capture_output=True, text=True)
         if proc.returncode != 0:
             return None
@@ -498,6 +670,23 @@ class AppGUI:
             return tk.PhotoImage(file=str(candidate))
         except tk.TclError:
             return None
+
+    def _fit_preview_photo(self, photo: tk.PhotoImage | None) -> tk.PhotoImage | None:
+        if photo is None:
+            return None
+        max_w = 520
+        max_h = 330
+        w = photo.width()
+        h = photo.height()
+        if w <= 0 or h <= 0:
+            return photo
+
+        sx = max(1, math.ceil(w / max_w))
+        sy = max(1, math.ceil(h / max_h))
+        factor = max(sx, sy)
+        if factor <= 1:
+            return photo
+        return photo.subsample(factor, factor)
 
     def _append_event(self, msg: str) -> None:
         self.events.insert(tk.END, f"{msg}\n")

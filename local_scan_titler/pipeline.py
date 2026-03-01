@@ -217,10 +217,24 @@ class ScanPipeline:
         row = self.store.get_by_job_id(job_id)
         if row is None:
             return False, "Review-Eintrag nicht gefunden"
+
+        src = Path(str(row["source_path"]))
+        if not src.exists():
+            repaired = self._repair_source_path(row)
+            if repaired is not None:
+                src = repaired
+
+        dest = self.cfg.paths.rejected / str(row["source_name"])
+        dest = self._unique_destination(self.cfg.paths.rejected, dest.name)
+        final_source_path = str(row["source_path"])
+        if src.exists() and src.is_file() and src.resolve() != dest.resolve():
+            shutil.move(str(src), str(dest))
+            final_source_path = str(dest)
+
         self.store.upsert_document(
             job_id=job_id,
             file_hash=row["file_hash"],
-            source_path=row["source_path"],
+            source_path=final_source_path,
             source_name=row["source_name"],
             source_ext=row["source_ext"],
             suggested_title=row["suggested_title"],
@@ -232,7 +246,54 @@ class ScanPipeline:
             status="rejected",
             error=reason or "Abgelehnt",
         )
-        return True, "Als abgelehnt markiert"
+        return True, f"Nach rejected verschoben: {Path(final_source_path).name}"
+
+    def delete_processed(self, job_id: str) -> tuple[bool, str]:
+        row = self.store.get_by_job_id(job_id)
+        if row is None:
+            return False, "Eintrag nicht gefunden"
+        if str(row["status"]) != "processed":
+            return False, "Nur verarbeitete Dokumente können gelöscht werden"
+
+        src: Path | None = None
+        final_path = str(row["final_path"] or "").strip()
+        if final_path:
+            p = Path(final_path)
+            if p.exists() and p.is_file():
+                src = p
+
+        if src is None:
+            candidate = Path(str(row["source_path"]))
+            if candidate.exists() and candidate.is_file():
+                src = candidate
+
+        if src is not None:
+            try:
+                src.unlink()
+            except OSError as e:
+                return False, f"Löschen fehlgeschlagen: {e}"
+            delete_msg = "Manuell gelöscht (Processed)"
+            result_msg = f"Datei gelöscht: {src.name}"
+        else:
+            delete_msg = "Als gelöscht markiert (Datei nicht mehr vorhanden)"
+            result_msg = "Datei war bereits nicht vorhanden; Eintrag als gelöscht markiert"
+
+        self.store.upsert_document(
+            job_id=job_id,
+            file_hash=row["file_hash"],
+            source_path=str(row["source_path"]),
+            source_name=row["source_name"],
+            source_ext=row["source_ext"],
+            suggested_title=row["suggested_title"],
+            final_title=row["final_title"],
+            final_path=None,
+            ocr_text=row["ocr_text"],
+            confidence=row["confidence"],
+            reasons=row["reasons"],
+            status="deleted",
+            error=delete_msg,
+        )
+        return True, result_msg
 
     def retry_ocr(self, job_id: str) -> tuple[bool, str]:
         row = self.store.get_by_job_id(job_id)
@@ -612,6 +673,7 @@ class ScanPipeline:
         candidates.append(self.cfg.paths.error / original.name)
         candidates.append(self.cfg.paths.inbox / original.name)
         candidates.append(self.cfg.paths.processed / original.name)
+        candidates.append(self.cfg.paths.rejected / original.name)
 
         if "/Dokumenttitel/" in raw_path:
             candidates.append(Path(raw_path.replace("/Dokumenttitel/", "/Titelradar/")))
@@ -622,6 +684,7 @@ class ScanPipeline:
                 self.cfg.paths.error,
                 self.cfg.paths.inbox,
                 self.cfg.paths.processed,
+                self.cfg.paths.rejected,
             ):
                 candidates.append(folder / source_name)
                 if source_ext:
@@ -669,6 +732,7 @@ class ScanPipeline:
             self.cfg.paths.error,
             self.cfg.paths.inbox,
             self.cfg.paths.processed,
+            self.cfg.paths.rejected,
         ):
             if not folder.exists():
                 continue

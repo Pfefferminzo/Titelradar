@@ -12,6 +12,7 @@ class PathsConfig:
     processed: Path
     review: Path
     error: Path
+    rejected: Path
     db_path: Path
 
 
@@ -40,6 +41,7 @@ def load_config(path: Path) -> AppConfig:
     processed = (base / p.get("processed", "processed")).resolve()
     review = (base / p.get("review", "review")).resolve()
     error = (base / p.get("error", "error")).resolve()
+    rejected = (base / p.get("rejected", "rejected")).resolve()
     db_path = base / "audit.db"
 
     return AppConfig(
@@ -49,6 +51,7 @@ def load_config(path: Path) -> AppConfig:
             processed=processed,
             review=review,
             error=error,
+            rejected=rejected,
             db_path=db_path,
         ),
         ocr_language=raw.get("ocr", {}).get("language", "deu"),
@@ -74,3 +77,4 @@ def ensure_runtime_dirs(cfg: AppConfig) -> None:
     cfg.paths.processed.mkdir(parents=True, exist_ok=True)
     cfg.paths.review.mkdir(parents=True, exist_ok=True)
     cfg.paths.error.mkdir(parents=True, exist_ok=True)
+    cfg.paths.rejected.mkdir(parents=True, exist_ok=True)
