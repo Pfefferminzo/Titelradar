@@ -1,0 +1,26 @@
+[paths]
+base_dir = "/Users/samutze/Titelradar/runtime"
+inbox = "inbox"
+processed = "processed"
+review = "review"
+error = "error"
+
+[ocr]
+language = "deu"
+
+[llm]
+runtime = "ollama"
+model = "qwen2.5:7b-instruct"
+
+[title]
+max_length = 80
+sanitization = "safe_compact"
+include_extracted_date = true
+
+[confidence]
+threshold_review = 0.62
+
+[watcher]
+poll_interval_seconds = 2.0
+stable_checks = 2
+stable_wait_seconds = 1.0

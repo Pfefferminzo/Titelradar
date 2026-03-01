@@ -1,0 +1,17 @@
+[project]
+name = "titelradar"
+version = "0.1.0"
+description = "Local OCR + LLM scan title generator with macOS-friendly GUI"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+watch = ["watchdog>=4.0.0"]
+
+[project.scripts]
+titelradar = "local_scan_titler.app:main"
+
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"

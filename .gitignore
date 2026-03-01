@@ -1,0 +1,25 @@
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual envs
+.venv/
+venv/
+
+# Runtime data and logs
+runtime/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# Local launcher artifacts
+*.app/
+
+# Temporary files
+*.tmp
+*.swp
